@@ -121,6 +121,8 @@ digest.batch_update([5, 6, 7], w=1.5)  # whole-batch weight
 digest.batch_update([8, 9], [1.0, 2.0])  # per-value weights
 ```
 
+Exponential decay gives older observations less influence as new values arrive. For long-running streams, you can [rescale weights in place](./API.md#selfrescale_weightsfactor--drop_underflowfalse) periodically to prevent overflow without visiting every centroid on each update.
+
 ### Merging TDigest objects
 
 Use the `+` operator to create a new instance from two TDigests, or `+=` to merge in-place:

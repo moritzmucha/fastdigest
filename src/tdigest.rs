@@ -230,6 +230,72 @@ impl TDigest {
         Ok(buf)
     }
 
+    /// Downscale existing weights without re-clustering. The caller validates
+    /// the factor and pending observations before acquiring this mutable borrow.
+    pub fn downscale_weights(
+        &mut self,
+        factor: f64,
+        drop_underflow: bool,
+    ) -> Result<(), &'static str> {
+        let mass = self.mass() * factor;
+        let sum = self.sum() * factor;
+        if !mass.is_finite()
+            || (!self.is_empty() && mass <= 0.0)
+            || !sum.is_finite()
+            || (self.sum() != 0.0 && sum == 0.0)
+        {
+            return Err("Cannot represent rescaled digest.");
+        }
+
+        // Check before mutation. Combining flags without short-circuiting
+        // allows vectorization on the common path.
+        let valid = self.centroids.iter().fold(true, |ok, c| {
+            let w = c.weight() * factor;
+            ok & c.mean().is_finite() & w.is_finite() & (w > 0.0)
+        });
+        let (mass, sum) = if valid {
+            (mass, sum)
+        } else if drop_underflow {
+            self.surviving_totals(factor)?
+        } else {
+            return Err("Cannot represent rescaled centroid.");
+        };
+        for c in &mut self.centroids {
+            c.weight.0 *= factor;
+        }
+        if !valid {
+            self.centroids.retain(|c| c.weight() > 0.0);
+        }
+        self.mass = OrderedFloat(mass);
+        self.sum = OrderedFloat(sum);
+        Ok(())
+    }
+
+    // Only merged centroids whose positive weight rounds to zero can be
+    // removed. Recompute totals first: a tiny weight can have a large mean.
+    fn surviving_totals(
+        &self,
+        factor: f64,
+    ) -> Result<(f64, f64), &'static str> {
+        let mut mass = 0.0;
+        let mut sum = 0.0;
+        for c in &self.centroids {
+            if !c.mean().is_finite()
+                || !c.weight().is_finite()
+                || c.weight() <= 0.0
+            {
+                return Err("Invalid centroid.");
+            }
+            let w = c.weight() * factor;
+            mass += w;
+            sum += c.mean() * w;
+        }
+        if mass == 0.0 || !mass.is_finite() || !sum.is_finite() {
+            return Err("Cannot represent remaining digest.");
+        }
+        Ok((mass, sum))
+    }
+
     #[inline]
     pub fn mean(&self) -> f64 {
         self.sum() / self.mass()
