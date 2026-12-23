@@ -190,6 +190,16 @@ class TDigest:
         """
         ...
 
+    def rescale_weights(self, factor: float, *, drop_underflow: bool = False) -> None:
+        """Multiply existing weights by a factor in (0, 1] without flushing.
+
+        Absolute mass affects rank interpolation. Raises ValueError for
+        invalid factors or an unrepresentable stored weight or aggregate.
+        Set drop_underflow to discard merged centroids whose weight rounds
+        to zero, provided at least one survives. Pending weights stay strict.
+        """
+        ...
+
     def batch_update(
         self,
         x: Sequence[float],

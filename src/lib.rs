@@ -357,6 +357,38 @@ impl PyTDigest {
         })
     }
 
+    /// Multiply existing weights by a factor in (0, 1] without flushing.
+    /// Rank interpolation can change because it depends on absolute mass.
+    /// Optionally discard centroids whose scaled weight rounds to zero.
+    #[pyo3(signature = (factor, *, drop_underflow=false))]
+    pub fn rescale_weights(
+        &self,
+        factor: f64,
+        drop_underflow: bool,
+    ) -> PyResult<()> {
+        if !(factor > 0.0 && factor <= 1.0) {
+            return Err(PyValueError::new_err("Expected a factor in (0, 1]."));
+        }
+        if factor == 1.0 {
+            return Ok(());
+        }
+        let mut state = lock_state(self)?;
+        let n = state.i;
+        // Unweighted slots already contain 1.0, including after a flush.
+        for &w in &state.w_cache[..n] {
+            validate_weight(w * factor)?;
+        }
+        state
+            .digest
+            .downscale_weights(factor, drop_underflow)
+            .map_err(PyValueError::new_err)?;
+        for w in &mut state.w_cache[..n] {
+            *w *= factor;
+        }
+        state.w_cache_set = n > 0;
+        Ok(())
+    }
+
     /// Updates the digest (in-place) with a sequence of float values.
     #[pyo3(signature = (x, w=None))]
     pub fn batch_update(

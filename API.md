@@ -29,6 +29,7 @@
 - [Updating a TDigest](#updating-a-tdigest)
   - [self.update(x, w=None)](#selfupdatex-wnone)
   - [self.batch_update(x, w=None)](#selfbatch_updatex-wnone)
+  - [self.rescale_weights(factor, *, drop_underflow=False)](#selfrescale_weightsfactor--drop_underflowfalse)
 - [Merging TDigests](#merging-tdigests)
   - [self.merge(other)](#selfmergeother)
   - [self.merge_inplace(other)](#selfmerge_inplaceother)
@@ -103,7 +104,7 @@ print(f"{digest}: {len(digest)} centroids from {digest.n_values} values")
 
 Returns the total amount (sum of weights) of ingested values.
 
-Equivalent to [`float(n_values)`](#selfn_values) if no weighted updates were used.
+Equivalent to [`float(n_values)`](#selfn_values) if no weighted updates or weight rescaling were used.
 
 ```python
 digest = TDigest.from_values(range(11))
@@ -468,6 +469,53 @@ print(f"{digest}: {digest.n_values} values, combined weight of {digest.mass()}")
 
 > **Note:** This directly performs a merge, which is faster than looping over [`update`](#selfupdatex-wnone) if you have the data in advance.
 
+#### self.rescale_weights(factor, *, drop_underflow=False)
+
+Multiply all existing weights by a finite factor in `(0, 1]` in place. This scales the mass, weighted sum and pending weights, including implicit unit weights. It preserves centroid means, extrema, observation count and buffer position. Future observations use the weights you supply.
+
+For streams with exponential decay, periodic rescaling helps prevent weight overflow without exporting centroids to Python or rebuilding the digest.
+
+An empty digest accepts any valid factor. A factor of 1 is a no-op. Invalid factors and unrepresentable totals raise `ValueError` without modifying the digest.
+
+A weight rounding to zero raises `ValueError` by default. With `drop_underflow=True`, the digest discards merged centroids whose scaled weight rounds to zero and recomputes mass and sum from the survivors. The operation still fails if all merged centroids would be lost or any pending weight rounds to zero. Count and extrema continue to describe all historical inputs.
+
+Rank interpolation depends on absolute mass, so quantiles, CDF and MAD estimates may change. In particular, avoid scaling the total mass close to 1 when using rank queries.
+
+```python
+digest = TDigest.from_values([2, 4], w=8)
+digest.update(6)
+digest.rescale_weights(0.5)
+assert digest.mass() == 8.5
+assert digest.n_values == 3
+digest.update(8)
+assert digest.mass() == 9.5
+```
+
+**Example with exponential decay**
+
+Each observation's effective weight is its stored weight times `scale`. Multiplying `scale` by `beta` on each update reduces the influence of older observations. Inserting the new value with weight `1 / scale` gives it an effective weight of 1.
+
+```python
+from fastdigest import TDigest
+
+digest = TDigest()
+scale = 1.0
+beta = 0.97  # Older observations lose 3% of their weight per update.
+min_scale = 2.0**-256
+factor = 2.0**-192
+
+for x in range(20_000):
+    scale *= beta
+    if scale < min_scale:
+        digest.rescale_weights(factor, drop_underflow=True)
+        scale /= factor  # Compensate for the change in stored weights.
+    digest.update(x, 1.0 / scale)
+
+effective_mass = digest.mass() * scale
+```
+
+Applying decay takes one multiplication per update. The occasional call to `rescale_weights` visits all centroids. Dividing `scale` by the same factor preserves the effective weights of the surviving centroids. The example uses powers of two to leave room for growth while keeping the stored mass large enough for rank interpolation. Choose the thresholds for your data and save `scale` alongside the digest if you persist the stream.
+
 ### Merging TDigests
 
 #### self.merge(other)
@@ -656,7 +704,7 @@ Returns the `max_centroids` parameter. Can also be assigned to, changing future 
 
 Returns the total number of individual ingested values (disregarding weights).
 
-Integer equivalent of [`mass()`](#selfmass) if no weighted updates were used.
+Integer equivalent of [`mass()`](#selfmass) if no weighted updates or weight rescaling were used.
 
 #### self.n_centroids
 
